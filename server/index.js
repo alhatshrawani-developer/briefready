@@ -23,10 +23,55 @@ const ai = new GoogleGenAI({ apiKey });
 
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
+// Wait helper
+const sleep = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+// Retry Gemini when temporary errors occur
+async function generateWithRetry(prompt) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: MODEL,
+        contents: prompt,
+        config: {
+          temperature: 0.1,
+          responseMimeType: "application/json"
+        }
+      });
+    } catch (error) {
+      const message = String(error.message || "");
+      const status = Number(error.status || error.code);
+
+      const temporaryError =
+        status === 503 ||
+        status === 429 ||
+        /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(message);
+
+      if (!temporaryError || attempt === 2) {
+        throw error;
+      }
+
+      console.log(
+        `Gemini temporarily unavailable. Retry ${attempt + 1}/2...`
+      );
+
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+
+  throw new Error("Gemini could not complete the analysis.");
+}
+
+// Health check
 app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", message: "BriefReady backend is running." });
+  res.json({
+    status: "ok",
+    message: "BriefReady backend is running."
+  });
 });
 
+// Analyze client project request
 app.post("/api/analyze", async (req, res) => {
   try {
     const requestText = req.body?.request;
@@ -43,8 +88,7 @@ app.post("/api/analyze", async (req, res) => {
       });
     }
 
-    
-const prompt = `
+    const prompt = `
 You are BriefReady, a strict and evidence-based project requirement analyst.
 
 Analyze the following client request.
@@ -136,96 +180,103 @@ Return ONLY valid JSON in this exact structure:
 If there are no items in a category, return an empty array.
 `;
 
+    // Generate response with automatic retry
+    const response = await generateWithRetry(prompt);
 
-    
-const response = await ai.models.generateContent({
-  model: MODEL,
-  contents: prompt,
-  config: {
-    temperature: 0.1,
-    responseMimeType: "application/json"
-  }
-});
+    const rawText = response.text;
 
-const rawText = response.text;
+    if (!rawText) {
+      throw new Error("Gemini returned an empty response.");
+    }
 
-if (!rawText) {
-  throw new Error("Gemini returned an empty response.");
-}
+    let result;
 
+    try {
+      let cleanedText = rawText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, "");
 
-let result;
+      cleanedText = cleanedText.replace(
+        /^(\s*)\\?-\s*(?="[^"]+"\s*:)/gm,
+        "$1"
+      );
 
-try {
-  // Remove Markdown code fences if Gemini includes them.
-  let cleanedText = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
+      result = JSON.parse(cleanedText);
+    } catch (parseError) {
+      console.error("Invalid Gemini JSON:", rawText);
+      console.error("JSON parsing error:", parseError.message);
 
-  // Remove accidental hyphens or escaped hyphens before JSON property names.
-  cleanedText = cleanedText.replace(
-    /^(\s*)\\?-\s*(?="[^"]+"\s*:)/gm,
-    "$1"
-  );
+      throw new Error("Gemini returned invalid JSON. Please try again.");
+    }
 
-  result = JSON.parse(cleanedText);
-} catch (parseError) {
-  console.error("Invalid Gemini JSON:", rawText);
-  console.error("JSON parsing error:", parseError.message);
-  throw new Error("Gemini returned invalid JSON. Please try again.");
-}
-
-
-
-   
-
-    // Verify that all evidence is copied exactly from the request.
+    // Verify exact evidence
     const verifiedConfirmed = (result.confirmed || []).filter(
-      item =>
+      (item) =>
         typeof item.evidence === "string" &&
         item.evidence.length > 0 &&
         requestText.includes(item.evidence)
     );
 
     const verifiedUnclear = (result.unclear || []).filter(
-      item =>
+      (item) =>
         typeof item.evidence === "string" &&
         item.evidence.length > 0 &&
         requestText.includes(item.evidence)
     );
 
+    // Prepare safe response
     const safeResult = {
       confirmed: verifiedConfirmed,
+
       unclear: verifiedUnclear,
-      missing: Array.isArray(result.missing) ? result.missing : [],
-      questions: Array.isArray(result.questions) ? result.questions : [],
+
+      missing: Array.isArray(result.missing)
+        ? result.missing
+        : [],
+
+      questions: Array.isArray(result.questions)
+        ? result.questions
+        : [],
+
       brief: result.brief || {
         projectOverview: "To be confirmed",
         deliverables: [],
         constraints: [],
         unresolvedItems: []
       },
+
       checklist: Array.isArray(result.checklist)
-  ? result.checklist
-      .map((item) =>
-        typeof item === "string" ? item : item?.task
-      )
-      .filter(Boolean)
-    : []
+        ? result.checklist
+            .map((item) =>
+              typeof item === "string" ? item : item?.task
+            )
+            .filter(Boolean)
+        : []
     };
 
-    res.json(safeResult);
+    return res.json(safeResult);
 
   } catch (error) {
-    console.error("Analysis error:", error.message);
+    console.error("Analysis error:", error);
 
-    res.status(500).json({
-      error: "Unable to analyze the request. Please try again."
+    const message = String(error.message || "");
+    const status = Number(error.status || error.code);
+
+    const temporaryError =
+      status === 503 ||
+      status === 429 ||
+      /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED/i.test(message);
+
+    return res.status(temporaryError ? 503 : 500).json({
+      error: temporaryError
+        ? "Gemini AI is temporarily busy. Please try again in a minute."
+        : "Unable to analyze the request. Please try again."
     });
   }
 });
 
+// Start server
 app.listen(PORT, () => {
-  console.log(`BriefReady backend running at http://localhost:${PORT}`);
+  console.log(`BriefReady backend running on port ${PORT}`);
 });
