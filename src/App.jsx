@@ -57,7 +57,8 @@ IMPORTANT: All unresolved details must be confirmed with the client before imple
     setCheckedTasks([]);
 
     try {
-      const response = await fetch("http://localhost:3001/api/analyze", {
+      const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
+      const response = await fetch(`${API_URL}/api/analyze`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
