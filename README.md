@@ -100,4 +100,4 @@ BriefReady aims to reduce misunderstandings between clients and developers by tu
 
 **Project:** BriefReady
 
-</Writing
+
