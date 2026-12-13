@@ -94,6 +94,13 @@ BriefReady aims to reduce misunderstandings between clients and developers by tu
 2. Interactive client clarification and dynamic brief updates.
 3. Exportable professional project briefs and implementation plans.
 
+## 🚀 Live Demo
+
+**Try BriefReady here:** https://briefready-lac-chi.vercel.app
+
+BriefReady is an AI-powered application that transforms unstructured client project requests into structured requirement analysis using Google Gemini.
+
+
 ## 👩‍💻 Built For
 
 **TryHackingMe Hackathon**
